@@ -6,7 +6,7 @@ import { NEEDS_REVIEW, type Queue } from "./queues";
  * a correction does not retrain anything by itself (see A2's footnote), it
  * becomes a rule here.
  *
- * Each rule contributes `weight` to its queue's score when any pattern hits.
+ * Each rule contributes `weight` per distinct matching pattern, capped at two.
  * Scores are summed per queue, then turned into a 0-100 confidence by
  * `scoreToConfidence` below.
  */
@@ -121,9 +121,10 @@ export function classifyWithRules(input: { subject: string; body?: string | null
   const totals = new Map<Queue, { score: number; notes: string[] }>();
 
   for (const rule of RULES) {
-    // Several distinct patterns from one rule hitting is real corroboration,
-    // not repetition: "CTV" plus "fill rate" is a stronger signal than either
-    // alone. Capped at two so a keyword-stuffed email cannot run away with it.
+    // Several distinct patterns from one rule hitting is corroboration, not
+    // repetition: "CTV" plus "fill rate" is a stronger signal than either
+    // alone, and scoring each rule once pushed clear-cut cases under the
+    // threshold. Capped at two so keyword stuffing cannot run away with it.
     const hits = rule.patterns.filter((p) => p.test(text)).length;
     if (hits === 0) continue;
     const entry = totals.get(rule.queue) ?? { score: 0, notes: [] };

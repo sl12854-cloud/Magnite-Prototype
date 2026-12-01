@@ -185,3 +185,21 @@ body:has(.cr) > main { max-width: none; margin: 0; padding: 0; }
   .cr .panel { overflow-x: auto; }
   .cr .kpis, .cr .cards { grid-template-columns: 1fr 1fr; }
 }
+
+/* Sender provenance badge and the rule-routed pill (Q1, Q3). */
+.src { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 999px;
+  font-size: 10px; font-weight: 600; letter-spacing: .02em; vertical-align: 1px; }
+.src.blue   { background: #e8f0fe; color: #1a4fa0; }
+.src.violet { background: #efe9fd; color: #5b35b8; }
+.src.green  { background: #e7f6ec; color: #1a7f43; }
+.src.amber  { background: #fdf3e0; color: #9a6400; }
+.src.red    { background: #fdecec; color: #b3261e; }
+.src.grey   { background: #f0f2f4; color: #4b5158; }
+.pill.blue  { background: #e8f0fe; color: #1a4fa0; }
+
+/* How the inbox was decided, in the A1 header (Q3). */
+.decided { display: flex; gap: 14px; align-items: baseline; font-size: 11px;
+  color: #6b7280; margin: 6px 0 2px; }
+.decided b { color: #1b1f24; font-variant-numeric: tabular-nums; }
+.pending { font-size: 11px; color: #9a6400; background: #fdf3e0;
+  border: 1px solid #f3e0b8; border-radius: 6px; padding: 5px 9px; margin: 8px 0; }

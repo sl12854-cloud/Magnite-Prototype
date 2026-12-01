@@ -7,12 +7,24 @@ import {
   type Queue,
 } from "./queues";
 import { classifyWithRules } from "./rules";
+import { TEAM_BY_QUEUE, queueDefinitions } from "./teams";
 
 export type ClassifyInput = {
   subject: string;
   body?: string | null;
   fromEmail: string;
   accountName?: string | null;
+  /**
+   * What the directory knows about the sender (Q1). Jared's point was that the
+   * email text alone is often not enough: the same vague sentence from a known
+   * SpringServe user and from an unidentified address are not the same case.
+   */
+  sender?: {
+    matched: boolean;
+    description: string;
+    products: string[];
+    accountName: string | null;
+  };
 };
 
 export type ClassifyResult = {
@@ -71,7 +83,9 @@ export async function classifyCase(
   if (model) {
     try {
       const answer = await withTimeout(
-        model.route(input, ROUTABLE_QUEUES),
+        // The model is handed the team descriptions, not just the queue names
+        // (Q2): the wording in teams.ts is the routing logic.
+        model.route({ ...input, queueDefinitions: queueDefinitions() } as ClassifyInput, ROUTABLE_QUEUES),
         opts.timeoutMs ?? 8000,
       );
       if (isQueue(answer.queue) && answer.queue !== NEEDS_REVIEW) {
@@ -86,6 +100,25 @@ export async function classifyCase(
     } catch (err) {
       reason = `Model unavailable (${(err as Error).message}); used rules instead. ${rules.reason}`;
     }
+  }
+
+  // Q1: the sender's products are corroboration the email text cannot give.
+  // A SpringServe user writing vaguely about errors is probably a SpringServe
+  // case; the same words from nobody we know are not.
+  if (input.sender?.matched && input.sender.products.length > 0) {
+    const team = TEAM_BY_QUEUE.get(predictedQueue);
+    const onThisProduct = team?.products.some((p) => input.sender!.products.includes(p));
+    if (onThisProduct) {
+      confidence = Math.min(97, confidence + 8);
+      reason += ` Sender's account uses ${input.sender.products.join(", ")}, which matches ${predictedQueue}.`;
+    }
+  }
+
+  // An unidentified sender can never be auto-routed, however well the words
+  // scored. This is the second use case on the demo slide.
+  if (input.sender && !input.sender.matched) {
+    confidence = Math.min(confidence, 55);
+    reason += " Sender could not be identified in Salesforce or the platform directory, so this needs a human.";
   }
 
   const bar = thresholdFor(predictedQueue, globalThreshold);

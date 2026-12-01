@@ -12,6 +12,7 @@
 import { PrismaClient } from "@prisma/client";
 import * as F from "./seed/fixtures";
 import * as G from "./seed/generator";
+import { generatePlatformUsers } from "./seed/platformUsers";
 import { seedVolume } from "./volume";
 
 const prisma = new PrismaClient();
@@ -29,6 +30,7 @@ async function main() {
   // Wipe in dependency order.
   await prisma.caseCorrection.deleteMany();
   await prisma.case.deleteMany();
+  await prisma.platformUser.deleteMany();
   await prisma.lead.deleteMany();
   await prisma.opportunity.deleteMany();
   await prisma.magniteContract.deleteMany();
@@ -45,7 +47,13 @@ async function main() {
   // ---------------------------------------------------------------- Accounts
   const takenRanks = new Set(F.ACCOUNTS.map((a) => a.revenueRank).filter((r): r is number => r != null));
   const genAccounts = G.generateAccounts(rng, 40, takenRanks);
-  await prisma.account.createMany({ data: [...F.ACCOUNTS, ...genAccounts] });
+  // Competitors who are also clients. Jared called these out by name: they are
+  // integrated with Magnite products and must never receive product mail.
+  const competitors = [
+    { name: "PubMatic", type: "Demand", region: "NA", country: "US", industry: "Ad tech", website: "pubmatic.example", ownerName: "M. Okafor", magniteLinkActive: false, revenueRank: 300, annualRevenueUsd: 240_000 },
+    { name: "The Trade Desk", type: "Demand", region: "NA", country: "US", industry: "Ad tech", website: "thetradedesk.example", ownerName: "M. Okafor", magniteLinkActive: false, revenueRank: 301, annualRevenueUsd: 310_000 },
+  ];
+  await prisma.account.createMany({ data: [...F.ACCOUNTS, ...genAccounts, ...competitors] });
   const accounts = await prisma.account.findMany({ select: { id: true, name: true, type: true, country: true, ownerName: true } });
   const accountId = Object.fromEntries(accounts.map((a) => [a.name, a.id]));
 
@@ -62,6 +70,48 @@ async function main() {
   await inBatches(dupes, (chunk) =>
     prisma.contact.createMany({ data: chunk.map(({ accountName, duplicateOfEmail, ...c }) => ({ ...c, accountId: accountId[accountName], duplicateOfId: contactId[duplicateOfEmail!] })) }),
   );
+
+  // ------------------------------------------------- Platform users (S1)
+  // Roughly 10,000 hands-on-keyboard users against ~2,400 Salesforce
+  // contacts, with 1,700 of those contacts also appearing as platform users.
+  // That reproduces Jared's ratio: Salesforce knows a minority of the people
+  // who actually use the platform.
+  const storedContacts = await prisma.contact.findMany({
+    select: { email: true, firstName: true, lastName: true, account: { select: { name: true } } },
+  });
+  const platformUsers = generatePlatformUsers(
+    rng,
+    accounts.filter((a) => a.type !== "Internal").map((a) => ({
+      name: a.name,
+      type: a.type,
+      country: a.country,
+      website: a.name.toLowerCase().replace(/[^a-z]+/g, "") + ".example",
+    })),
+    10_000,
+    storedContacts.map((c) => ({ email: c.email, firstName: c.firstName, lastName: c.lastName, accountName: c.account?.name ?? "" })),
+    1_700,
+  );
+  await inBatches(platformUsers, (chunk) =>
+    prisma.platformUser.createMany({
+      data: chunk.map((u) => ({ ...u, accountId: accountId[u.accountName] })),
+    }),
+  );
+
+  // ----------------------------------------- Consent state on contacts (C2)
+  // Unsubscribes are permanent and scattered; do-not-send is deliberate and
+  // applies to every contact at a competitor account.
+  const allStored = await prisma.contact.findMany({ select: { id: true, accountId: true } });
+  const competitorIds = new Set(
+    (await prisma.account.findMany({ where: { name: { in: competitors.map((c) => c.name) } }, select: { id: true } })).map((a) => a.id),
+  );
+  const unsubIds = allStored.filter((c) => !competitorIds.has(c.accountId ?? "") && rng.chance(0.08)).map((c) => c.id);
+  await inBatches(unsubIds, (chunk) =>
+    prisma.contact.updateMany({ where: { id: { in: chunk } }, data: { unsubscribed: true } }),
+  );
+  const dnsIds = allStored.filter((c) => competitorIds.has(c.accountId ?? "")).map((c) => c.id);
+  if (dnsIds.length) {
+    await prisma.contact.updateMany({ where: { id: { in: dnsIds } }, data: { doNotSend: true } });
+  }
 
   // ---------------------------------------------------------------- Leads
   const fixtureLeads = F.LEADS.map(({ convertedAccount, convertedContactEmail, ...l }) => ({
@@ -105,6 +155,9 @@ async function main() {
   const counts = {
     accounts: await prisma.account.count(),
     contacts: await prisma.contact.count(),
+    platformUsers: await prisma.platformUser.count(),
+    unsubscribed: await prisma.contact.count({ where: { unsubscribed: true } }),
+    doNotSend: await prisma.contact.count({ where: { doNotSend: true } }),
     leads: await prisma.lead.count(),
     products: await prisma.magniteProduct.count(),
     opportunities: await prisma.opportunity.count(),

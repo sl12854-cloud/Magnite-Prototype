@@ -2,12 +2,34 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import { loadQueueCounts, loadRoutingMetrics } from "@/lib/metrics/load";
 import { CASE_STATUSES, NEEDS_REVIEW, QUEUES, UNROUTED, confidenceBand, isQueue } from "@/lib/router/queues";
+import { routingCounters } from "@/lib/ingest/route";
+import { ALL_TEAMS_VALIDATED } from "@/lib/router/teams";
 import { routeInbox } from "./actions";
 import { Rail, TopBar } from "./shell";
 
 export const dynamic = "force-dynamic";
 
 /** Screen A1 - Case queue (MAG-18). Built to wireframes/images/A1-case-queue.png. */
+
+/**
+ * Where the sender was found (Q1). Showing this on every row is the whole
+ * point of the merged directory: "Platform" means Salesforce would never have
+ * found this person at all.
+ */
+const SRC_LABEL: Record<string, string> = {
+  salesforce: "Salesforce",
+  platform: "Platform",
+  both: "Both",
+  domain: "Domain match",
+  unknown: "Unknown sender",
+};
+const SRC_TONE: Record<string, string> = {
+  salesforce: "blue",
+  platform: "violet",
+  both: "green",
+  domain: "amber",
+  unknown: "red",
+};
 
 type Search = { queue?: string; status?: string; confidence?: string; received?: string; tab?: string; q?: string };
 
@@ -104,6 +126,9 @@ export default async function CaseQueue({ searchParams }: { searchParams: Promis
     prisma.case.findFirst({ orderBy: { updatedAt: "desc" }, select: { updatedAt: true } }),
   ]);
   const waiting = counts[UNROUTED] ?? 0;
+  // Q3: the share of the inbox decided without a person is the number the
+  // final presentation needs, so it belongs on the screen, not just on A2.
+  const decided = await routingCounters();
 
   const href = (patch: Partial<Search>) => {
     const next = new URLSearchParams();
@@ -160,6 +185,21 @@ export default async function CaseQueue({ searchParams }: { searchParams: Promis
               </form>
             </div>
           </div>
+
+          <div className="decided">
+            <span>Decided by the router:</span>
+            <span><b>{decided.autoRoutedPct}%</b> auto-routed</span>
+            <span><b>{decided.ruleRouted.toLocaleString()}</b> by explicit rule</span>
+            <span><b>{decided.reviewPct}%</b> sent to review</span>
+            {decided.waitingInInbox > 0 && <span><b>{decided.waitingInInbox}</b> still in support@</span>}
+          </div>
+
+          {!ALL_TEAMS_VALIDATED && (
+            <p className="pending">
+              Queue names and team remits are our draft, pending Jared&apos;s review. He confirmed on 24 Nov
+              that Magnite has no existing list of what each support group handles.
+            </p>
+          )}
 
           <nav className="tabs">
             <Link href={href({ tab: undefined, queue: undefined })} className={`tab${tab === "all" && !queue ? " on" : ""}`}>
@@ -239,11 +279,18 @@ export default async function CaseQueue({ searchParams }: { searchParams: Promis
                         <div className="sub2">
                           {c.account?.name ?? "Unknown sender"}
                           {product ? ` · ${product}` : ""}
+                          {c.senderMatch && (
+                            <span className={`src ${SRC_TONE[c.senderMatch] ?? "grey"}`} title={c.routingReason ?? undefined}>
+                              {SRC_LABEL[c.senderMatch] ?? c.senderMatch}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="nowrap">{c.queue === UNROUTED ? "—" : c.queue}</td>
                       <td>
-                        {c.confidence == null ? (
+                        {c.routingMode === "rule" ? (
+                          <span className="pill blue" title={c.routingReason ?? undefined}>Rule</span>
+                        ) : c.confidence == null ? (
                           <span className="pill grey">Not routed</span>
                         ) : (
                           <span className={`pill ${BAND_TONE[confidenceBand(c.confidence)]}`}>{c.confidence}%</span>

@@ -41,6 +41,7 @@ model Account {
   contracts     MagniteContract[]
   cases         Case[]
   leads         Lead[]
+  platformUsers PlatformUser[]
 }
 
 model Contact {
@@ -54,6 +55,13 @@ model Contact {
   title           String?
   country         String?
   consentOptIn    Boolean   @default(false)
+  /// Unsubscribed is permanent: Jared's point that once someone opts out of
+  /// product mail they are gone for good. Separate from consentOptIn, which is
+  /// about whether we ever had permission in the first place.
+  unsubscribed    Boolean   @default(false)
+  /// Competitors who are also clients, e.g. PubMatic on SpringServe. Never
+  /// included in a campaign, whatever the AI scores them.
+  doNotSend       Boolean   @default(false)
   isPrimary       Boolean   @default(false)
   lastContactedAt DateTime?
   /// Set when this row is a suspected duplicate of another contact.
@@ -149,6 +157,56 @@ model MagniteContract {
   @@index([accountId])
 }
 
+/// Hands-on-keyboard users of the Magnite platforms. Roughly 50,000 exist;
+/// about 12,000 have ever been typed into Salesforce. This table stands in for
+/// the aggregation Nick Gerard built, and is the half of the client base both
+/// prototypes were previously blind to.
+model PlatformUser {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  firstName    String
+  lastName     String
+  /// Account name as the platform knows it; matched to Account by name.
+  accountName  String
+  accountId    String?
+  account      Account?  @relation(fields: [accountId], references: [id])
+  /// Which Magnite platform they log in to, e.g. SPRINGSERVE, DVPLUS.
+  productCode  String
+  /// Their job on the platform, e.g. "Ad Ops", "Trafficker", "Finance".
+  role         String?
+  country      String?
+  /// IETF tag, e.g. en, ja. Drives which language version a campaign sends.
+  language     String    @default("en")
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+
+  @@index([accountId])
+  @@index([accountName])
+}
+
+/// An explicit routing rule. A case matching one skips the model entirely and
+/// is marked rule-routed, which is what lets Jared's team fix a misroute
+/// without waiting on engineering (Q3, Q5).
+model RoutingRule {
+  id          String   @id @default(cuid())
+  /// domain | sender | keyword
+  kind        String
+  /// The domain, address or phrase to match, lower-cased.
+  value       String
+  queue       String
+  /// manual | suggested — suggested rules come from repeated corrections and
+  /// are inactive until an admin accepts them.
+  origin      String   @default("manual")
+  active      Boolean  @default(true)
+  /// How many corrections produced this suggestion.
+  evidence    Int      @default(0)
+  createdBy   String?
+  createdAt   DateTime @default(now())
+
+  @@unique([kind, value])
+  @@index([active])
+}
+
 model Case {
   id          String    @id @default(cuid())
   caseNumber  String    @unique
@@ -169,13 +227,22 @@ model Case {
   /// New | Assigned | In progress | Waiting on client | Needs review | Closed
   status      String    @default("New")
   ownerName   String?
-  /// ai | rules | manual
+  /// ai | rule | keyword | manual. "rule" means an explicit routing rule
+  /// matched and the model was never called.
   routingMode String?
   /// Queue the router picked on first pass, before any human correction.
   /// "Needs review" here means the case was never auto-routed.
   initialQueue String?
   /// Why the router chose this queue. Shown in the A1 row menu.
   routingReason String?
+  /// How the sender was identified: salesforce | platform | both | domain | unknown.
+  /// "unknown" is the case Jared described, where the email alone is not enough.
+  senderMatch   String?
+  /// Products the matched account uses, comma separated. Passed to the
+  /// classifier as context and shown on the sender card.
+  senderProducts String?
+  /// Account owner at the time of routing, denormalised for the sender card.
+  senderOwner   String?
   /// Size of the original email and its attachments. Summed for the
   /// "kept out of Salesforce" tile on A2.
   attachmentBytes Int       @default(0)
