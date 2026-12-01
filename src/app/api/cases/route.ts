@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { prepareCase, type InboundEmail } from "@/lib/ingest/email";
-import { CASE_STATUSES, QUEUES, isQueue } from "@/lib/router/queues";
+import { CASE_STATUSES, NEEDS_REVIEW, QUEUES, isQueue } from "@/lib/router/queues";
+import { dispatch } from "@/lib/router/assign";
+import { accountContextFor, currentWorkload } from "@/lib/router/dispatch";
 
 export const dynamic = "force-dynamic";
 
@@ -87,17 +89,25 @@ export async function POST(req: Request) {
     receivedAt: body.receivedAt ? new Date(body.receivedAt) : undefined,
   });
 
-  // Match the sender to an existing contact so the case lands on an account.
-  const contact = await prisma.contact.findFirst({
-    where: { email: prepared.fromEmail },
-    select: { id: true, accountId: true },
-  });
+  // Match the sender to an existing contact so the case lands on an account,
+  // then give it a priority and an owner on the routed team.
+  const ctx = await accountContextFor(prepared.fromEmail);
+  const d = dispatch(
+    { queue: isQueue(prepared.queue) ? prepared.queue : NEEDS_REVIEW, reason: prepared.routingReason },
+    { subject: prepared.subject, body: prepared.description },
+    ctx.account,
+    await currentWorkload(),
+  );
 
   const created = await prisma.case.create({
     data: {
       ...prepared,
-      contactId: contact?.id,
-      accountId: contact?.accountId,
+      routingReason: d.reason,
+      ownerName: d.owner,
+      assignedAt: d.owner ? prepared.routedAt : null,
+      status: d.owner && prepared.status === "New" ? "Assigned" : prepared.status,
+      contactId: ctx.contactId,
+      accountId: ctx.accountId,
     },
     include: { account: { select: { name: true } } },
   });
