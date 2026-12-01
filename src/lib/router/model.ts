@@ -173,7 +173,9 @@ export class DepartmentModel implements RoutingModel {
 
     // Fewer than three distinct known words is thin evidence, however lopsided.
     const coverage = Math.min(1, new Set(known).size / 3);
-    let confidence = Math.round(100 * best.share * (0.3 + 0.7 * coverage));
+    // Words alone top out at 95: the rest is left for what the sender lookup
+    // adds (classify.ts raises confidence when the sender's products match).
+    let confidence = Math.min(95, Math.round(100 * best.share * (0.3 + 0.7 * coverage)));
 
     // Two departments named outright in the subject ("contract" and "unpaid
     // invoice") is a split request, not a close call. The role profiles say a

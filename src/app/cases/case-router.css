@@ -203,3 +203,12 @@ body:has(.cr) > main { max-width: none; margin: 0; padding: 0; }
 .decided b { color: #1b1f24; font-variant-numeric: tabular-nums; }
 .pending { font-size: 11px; color: #9a6400; background: #fdf3e0;
   border: 1px solid #f3e0b8; border-radius: 6px; padding: 5px 9px; margin: 8px 0; }
+
+/* Routing decision: priority pill on the subject and "Why here?" under the queue (src/lib/router/assign.ts) */
+.cr .pill.prio { font-size: 11px; padding: 2px 8px; margin-right: 8px; vertical-align: 1px; }
+.cr .why { margin-top: 4px; font-size: 12px; max-width: 340px; }
+.cr .why summary { cursor: pointer; color: var(--accent); width: max-content; }
+.cr .why summary:hover { text-decoration: underline; }
+.cr .why[open] { min-width: 300px; background: #f7f8fc; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px 10px; }
+.cr .why ol { margin: 8px 0 0; padding-left: 16px; display: grid; gap: 4px; color: var(--ink); line-height: 1.4; white-space: normal; }
+.cr .why p { margin: 6px 0 0; color: var(--ink-2); line-height: 1.4; white-space: normal; }

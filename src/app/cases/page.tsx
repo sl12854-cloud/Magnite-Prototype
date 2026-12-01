@@ -4,6 +4,7 @@ import { loadQueueCounts, loadRoutingMetrics } from "@/lib/metrics/load";
 import { CASE_STATUSES, NEEDS_REVIEW, QUEUES, UNROUTED, confidenceBand, isQueue } from "@/lib/router/queues";
 import { routingCounters } from "@/lib/ingest/route";
 import { ALL_TEAMS_VALIDATED } from "@/lib/router/teams";
+import { priorityFor, type Priority } from "@/lib/router/assign";
 import { routeInbox } from "./actions";
 import { Rail, TopBar } from "./shell";
 
@@ -46,6 +47,7 @@ const STATUS_TONE: Record<string, string> = {
   Closed: "green",
 };
 const BAND_TONE = { high: "green", medium: "amber", low: "red" } as const;
+const PRIORITY_TONE: Record<Priority, string> = { Urgent: "red", High: "amber", Normal: "grey" };
 
 const dayKey = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: TZ });
 
@@ -111,6 +113,16 @@ export default async function CaseQueue({ searchParams }: { searchParams: Promis
         account: {
           select: {
             name: true,
+            type: true,
+            ownerName: true,
+            revenueRank: true,
+            // For the priority pill: is this client at revenue risk right now?
+            _count: {
+              select: {
+                contracts: { where: { status: "In termination" } },
+                opportunities: { where: { renewalRisk: { in: ["Medium", "High"] }, stage: { notIn: ["Closed Won", "Closed Lost"] } } },
+              },
+            },
             contracts: { select: { product: { select: { name: true } } }, orderBy: { startDate: "desc" }, take: 1 },
             opportunities: { select: { product: { select: { name: true } } }, orderBy: { closeDate: "desc" }, take: 1 },
           },
@@ -268,10 +280,26 @@ export default async function CaseQueue({ searchParams }: { searchParams: Promis
               <tbody>
                 {cases.map((c) => {
                   const product = productOf(c);
+                  const priority = c.queue === UNROUTED || c.status === "Closed"
+                    ? null
+                    : priorityFor(
+                        { subject: c.subject, body: c.description },
+                        c.account
+                          ? {
+                              name: c.account.name, type: c.account.type, ownerName: c.account.ownerName, revenueRank: c.account.revenueRank,
+                              contractInTermination: c.account._count.contracts > 0, renewalAtRisk: c.account._count.opportunities > 0,
+                            }
+                          : null,
+                      );
                   return (
                     <tr key={c.id}>
                       <td>
-                        <div className="subject">{c.subject}</div>
+                        <div className="subject">
+                          {priority && priority.priority !== "Normal" && (
+                            <span className={`pill prio ${PRIORITY_TONE[priority.priority]}`} title={priority.why}>{priority.priority}</span>
+                          )}
+                          {c.subject}
+                        </div>
                         {c.intent && <div className="sub2">{c.intent}</div>}
                       </td>
                       <td>
@@ -286,7 +314,20 @@ export default async function CaseQueue({ searchParams }: { searchParams: Promis
                           )}
                         </div>
                       </td>
-                      <td className="nowrap">{c.queue === UNROUTED ? "—" : c.queue}</td>
+                      <td>
+                        <div className="nowrap">{c.queue === UNROUTED ? "—" : c.queue}</div>
+                        {c.queue !== UNROUTED && (
+                          <details className="why">
+                            <summary>Why here?</summary>
+                            {c.routingReason ? (
+                              <ol>{c.routingReason.split("\n").map((line, i) => <li key={i}>{line}</li>)}</ol>
+                            ) : (
+                              <p>Routed before reasons were recorded.</p>
+                            )}
+                            {priority && <p className="muted">Priority now: {priority.why}</p>}
+                          </details>
+                        )}
+                      </td>
                       <td>
                         {c.routingMode === "rule" ? (
                           <span className="pill blue" title={c.routingReason ?? undefined}>Rule</span>

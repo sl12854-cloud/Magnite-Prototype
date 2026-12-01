@@ -2,14 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEPARTMENTS, trainingRows } from "../src/lib/router/departments";
 import { DepartmentModel, departmentModel, tokenize } from "../src/lib/router/model";
-import { classifyCase, setRoutingModel } from "../src/lib/router/classify";
+import { classifyCase } from "../src/lib/router/classify";
 import { classifyWithRules } from "../src/lib/router/rules";
 import { DEFAULT_THRESHOLD, NEEDS_REVIEW, ROUTABLE_QUEUES, isQueue } from "../src/lib/router/queues";
 import { HELDOUT } from "./data/heldout";
-
-// classify.ts on main does not plug a model in by default yet, so these
-// tests plug the department model in themselves.
-setRoutingModel(departmentModel());
 
 const BODY = (s: string) => `Hi team,\n\n${s}. This is on the Orchard TV account. Can someone take a look and come back to us today?\n\nThanks`;
 
