@@ -1,21 +1,25 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { Pill } from '@/components/Pill';
-import type { CampaignDetail, Draft, ReviewAction } from '@/lib/campaignDetail';
+import type { CampaignDetail, Draft, ReviewAction, Segment, Step } from '@/lib/campaignDetail';
 import { num } from '@/lib/format';
+import { REGION_NAMES, type Summary, type TargetFilters, type TargetResult } from '@/lib/targeting';
+import { TargetPicker } from './TargetPicker';
 
 const ACTION_TONE: Record<ReviewAction, string> = { Removed: 'pill-red', Changed: 'pill-amber', Kept: 'pill-green' };
 type BuildTab = 'build' | 'performance' | 'history';
 
-/** B2 · the four-step builder for one campaign. Interactivity is client-side only. */
-export function CampaignBuilder({ detail }: { detail: CampaignDetail }) {
+const SEGMENT_RULE: Record<string, string> = { NA: 'Country in US, CA', EMEA: 'Country in EU, UK', APAC: 'Country in AU, SG, KR, IN', JP: 'Country = JP' };
+
+/** B2 · the four-step builder for one campaign. Step 1 picks real clients from the mock Salesforce data. */
+export function CampaignBuilder({ detail, targets }: { detail: CampaignDetail; targets: { filters: TargetFilters | null; result: TargetResult | null } }) {
   const [tab, setTab] = useState<BuildTab>('build');
   const [status, setStatus] = useState(detail.status);
   const [steps, setSteps] = useState(detail.steps);
-  const [query, setQuery] = useState(detail.audience.query);
+  const [audience, setAudience] = useState<Summary | null>(null);
   const [draftKey, setDraftKey] = useState(detail.drafts[0]?.key ?? '');
   const [showSource, setShowSource] = useState(false);
   const [approved, setApproved] = useState(false);
@@ -23,6 +27,31 @@ export function CampaignBuilder({ detail }: { detail: CampaignDetail }) {
 
   const draft: Draft | undefined = detail.drafts.find((d) => d.key === draftKey) ?? detail.drafts[0];
   const canApprove = !detail.isNew && status === 'Awaiting approval' && !approved;
+
+  // Step 1 and 2 follow the clients picked in the targeting panel.
+  const onAudience = useCallback((s: Summary) => setAudience(s), []);
+  const templateName = detail.name.split(/[:·]/)[0].trim();
+  const segments: Segment[] = audience
+    ? audience.byRegion.map((r) => ({
+        name: REGION_NAMES[r.region] ?? r.region,
+        rule: SEGMENT_RULE[r.region] ?? 'Everyone who matches',
+        contacts: r.contacts,
+        template: `${r.region === 'JP' ? 'JP' : 'EN'} · ${templateName}`,
+      }))
+    : detail.segments;
+  const shownSteps: Step[] = steps.map((s) => {
+    if (!audience) return s;
+    if (s.n === 1) {
+      return audience.contacts
+        ? { ...s, summary: `Done · ${num(audience.contacts)} contacts at ${num(audience.picked)} clients`, state: 'done' }
+        : { ...s, summary: 'In progress · no clients picked yet', state: 'active' };
+    }
+    if (s.n === 2 && audience.contacts) {
+      const n = segments.length;
+      return { ...s, summary: `${s.state === 'todo' ? 'Ready' : 'Done'} · ${n} segment${n === 1 ? '' : 's'}`, state: s.state === 'todo' ? 'active' : s.state };
+    }
+    return s;
+  });
 
   const approve = () => {
     setApproved(true);
@@ -79,7 +108,7 @@ export function CampaignBuilder({ detail }: { detail: CampaignDetail }) {
         ) : (
           <>
             <ol className="steps" aria-label="Builder steps">
-              {steps.map((s) => (
+              {shownSteps.map((s) => (
                 <li key={s.n} className={`step step-${s.state}`}>
                   <b>{s.n} · {s.title}</b>
                   <span>{s.summary}</span>
@@ -90,48 +119,27 @@ export function CampaignBuilder({ detail }: { detail: CampaignDetail }) {
             {/* 1 · Audience */}
             <section className="panel">
               <header className="panel-head">
-                <h2>1 · Audience, in plain language</h2>
-                <span className="hint">The AI turns this into Salesforce filters you can see and change</span>
+                <h2>1 · Audience: pick the clients</h2>
+                <span className="hint">The AI turns your description into Salesforce filters you can see and change, then you tick the clients</span>
               </header>
-              <div className="query-box">
-                <span className="spark" aria-hidden="true">✦</span>
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Describe the audience, e.g. “Publishers not using Magnite Link, active in Streaming in the last 90 days”"
-                  aria-label="Audience in plain language"
-                />
-                <button className="btn btn-dark" disabled={!query.trim()}>{detail.isNew ? 'Build list' : 'Rebuild list'}</button>
-              </div>
-              {detail.audience.chips.length > 0 && (
-                <div className="chip-row">
-                  {detail.audience.chips.map((c) => (
-                    <span key={c.label} className={'chip' + (c.required ? ' chip-required' : '')}>{c.label}</span>
-                  ))}
-                </div>
-              )}
-              {detail.isNew ? (
-                <p className="muted small">Consent and country are always required; the AI adds those two filters to every list.</p>
-              ) : (
-                <div className="stats">
-                  <span><b>{num(detail.audience.matches)}</b> contacts match</span>
-                  <span><b className="red">{num(detail.audience.excludedNoConsent)}</b> excluded: no consent</span>
-                  <span><b className="red">{num(detail.audience.excludedNoCountry)}</b> excluded: no country</span>
-                  <span><b className="amber">{num(detail.audience.duplicates)}</b> possible duplicates flagged</span>
-                </div>
-              )}
+              <TargetPicker
+                initialQuery={detail.audience.query}
+                initialFilters={targets.filters}
+                initialResult={targets.result}
+                onChange={onAudience}
+              />
             </section>
 
             <div className="two-col">
               {/* 2 · Segments */}
               <section className="panel">
                 <header className="panel-head"><h2>2 · Segments</h2></header>
-                {detail.segments.length ? (
+                {segments.length ? (
                   <div className="table-wrap flat">
                     <table>
                       <thead><tr><th>Segment</th><th>Rule</th><th className="num">Contacts</th><th>Template</th></tr></thead>
                       <tbody>
-                        {detail.segments.map((s) => (
+                        {segments.map((s) => (
                           <tr key={s.name}>
                             <td className="strong">{s.name}</td>
                             <td className="muted-2">{s.rule}</td>
