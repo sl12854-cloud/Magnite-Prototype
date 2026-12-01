@@ -7,6 +7,7 @@ import {
   type Queue,
 } from "./queues";
 import { classifyWithRules } from "./rules";
+import { departmentModel } from "./model";
 
 export type ClassifyInput = {
   subject: string;
@@ -41,8 +42,12 @@ export interface RoutingModel {
   }>;
 }
 
-/** Process-wide model. Left null until MAG-9 lands; rules carry the prototype. */
-let model: RoutingModel | null = null;
+/**
+ * Process-wide model. Defaults to the department model (model.ts), trained
+ * on the role profiles in departments.ts. MAG-9 can swap in an LLM adapter
+ * with setRoutingModel(); null means rules only.
+ */
+let model: RoutingModel | null = departmentModel();
 export function setRoutingModel(m: RoutingModel | null) {
   model = m;
 }
@@ -80,6 +85,8 @@ export async function classifyCase(
         intent = answer.intent ?? null;
         reason = answer.reason ?? `Model routed to ${answer.queue}.`;
         mode = "ai";
+      } else if (answer.queue === NEEDS_REVIEW) {
+        reason = `${answer.reason ?? "Model could not place this email."} Used rules instead. ${rules.reason}`;
       } else {
         reason = `Model returned an unknown queue (${answer.queue}); used rules instead. ${rules.reason}`;
       }
