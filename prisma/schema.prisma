@@ -189,11 +189,14 @@ model PlatformUser {
 /// without waiting on engineering (Q3, Q5).
 model RoutingRule {
   id          String   @id @default(cuid())
-  /// domain | sender | keyword
+  /// sender | mailbox | domain | keyword
   kind        String
-  /// The domain, address or phrase to match, lower-cased.
+  /// The address, mailbox name, domain or phrase to match, lower-cased.
   value       String
   queue       String
+  /// always | boost — "always" decides alone and skips the model; "boost" adds
+  /// confidence to the model's answer when it agrees (src/lib/router/ruleMatch.ts).
+  mode        String   @default("always")
   /// manual | suggested — suggested rules come from repeated corrections and
   /// are inactive until an admin accepts them.
   origin      String   @default("manual")

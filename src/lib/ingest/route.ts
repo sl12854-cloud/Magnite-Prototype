@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { findSender, describeSender } from "@/lib/directory";
-import { matchRoutingRule } from "@/lib/router/routingRules";
+import { routeWithRules } from "@/lib/router/routingRules";
 import { classifyCase } from "@/lib/router/classify";
 import { NEEDS_REVIEW } from "@/lib/router/queues";
 import { normaliseSubject, stripQuotedReply, parseAddress, nextCaseNumber, type InboundEmail } from "./email";
@@ -10,8 +10,9 @@ import { normaliseSubject, stripQuotedReply, parseAddress, nextCaseNumber, type 
  *
  * Order matters and is the whole design:
  *   1. Identify the sender against the merged directory, not Salesforce alone.
- *   2. Check explicit routing rules. A match skips the model entirely.
- *   3. Otherwise classify, with the sender's account and products as context.
+ *   2. Check explicit routing rules. An "always" match skips the model entirely.
+ *   3. Otherwise classify, with the sender's account and products as context;
+ *      a "boost" rule that agrees raises the confidence.
  *   4. Apply the confidence gate.
  *
  * `prepareCase` in ./email stays database-free so the classifier can be tested
@@ -80,43 +81,32 @@ export async function routeInboundEmail(
     routedAt: new Date(receivedAt.getTime() + 1000),
   };
 
-  // 2 ------------------------------------------------------------- the rules
-  const rule = await matchRoutingRule({ fromEmail, subject, body });
-  if (rule) {
-    return {
-      ...base,
-      queue: rule.queue,
-      initialQueue: rule.queue,
-      // A rule-routed case has no model confidence, and showing one would be
-      // a lie. The UI renders this as a "rule" pill instead of a percentage.
-      confidence: null,
-      intent: null,
-      routingMode: "rule",
-      routingReason: `${rule.reason} ${describeSender(match)}`,
-      status: "New",
-    };
-  }
-
-  // 3 ----------------------------------------------------------- the model
-  const result = await classifyCase(
-    {
-      subject,
-      body,
-      fromEmail,
-      accountName,
-      sender: { matched, description: describeSender(match), products, accountName },
-    },
-    { threshold: opts.threshold },
+  // 2, 3, 4 ---------------------------------------- rules, then the model, then the gate
+  // An "always" rule decides alone and the model is not called. Otherwise the
+  // model answers with the sender's account and products as context, a
+  // "boost" rule may lift its confidence, and the threshold is applied.
+  const result = await routeWithRules({ fromEmail, subject, body }, () =>
+    classifyCase(
+      {
+        subject,
+        body,
+        fromEmail,
+        accountName,
+        sender: { matched, description: describeSender(match), products, accountName },
+      },
+      { threshold: opts.threshold },
+    ),
   );
 
-  // 4 --------------------------------------------------------- the gate
   return {
     ...base,
     queue: result.queue,
     initialQueue: result.queue,
+    // A rule-routed case has no model confidence, and showing one would be
+    // a lie. The UI renders this as a "rule" pill instead of a percentage.
     confidence: result.confidence,
     intent: result.intent,
-    routingMode: result.mode === "ai" ? "ai" : "keyword",
+    routingMode: result.mode === "rule" ? "rule" : result.mode === "ai" ? "ai" : "keyword",
     routingReason: `${result.reason} ${describeSender(match)}`,
     status: result.queue === NEEDS_REVIEW ? "Needs review" : "New",
   };

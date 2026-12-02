@@ -185,6 +185,9 @@ export default async function CaseQueue({ searchParams }: { searchParams: Promis
               {queue ?? (tab === "review" ? "Needs review" : tab === "mine" ? "Mine" : "All queues")} · updated {latest ? ago(latest.updatedAt, now) : "just now"}
             </span>
             <div className="actions">
+              <Link href="/cases/rules" className="btn" title="Build routing rules by dragging senders, domains and keywords onto queues">
+                Routing rules
+              </Link>
               <form action={routeInbox}>
                 <input type="hidden" name="mode" value="rules" />
                 <button className="btn" type="submit" disabled={waiting === 0}>Route with rules only</button>

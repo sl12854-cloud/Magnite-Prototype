@@ -1,51 +1,83 @@
 import { prisma } from "@/lib/prisma";
-import { domainOf } from "@/lib/directory";
+import { domainOf } from "@/lib/directory-util";
+import type { ClassifyResult } from "./classify";
+import { NEEDS_REVIEW, UNROUTED, thresholdFor, isQueue } from "./queues";
+import { decide, describeRule, type RuleInput } from "./ruleMatch";
 
 /**
  * Explicit routing rules (Q3, Q5).
  *
- * A rule is a standing decision: mail from this domain, or containing this
- * phrase, always goes to this queue. It runs before the model and the model is
- * not called at all, so a rule is both faster and auditable — the case shows
- * "rule" rather than a confidence score it did not really earn.
+ * A rule is a standing decision. An "always" rule runs before the model and
+ * the model is not called at all, so it is both faster and auditable: the
+ * case shows "rule" rather than a confidence score it did not really earn.
+ * A "boost" rule vouches for a queue and lifts the model's confidence when
+ * the two agree (see ruleMatch.ts), which is how a borderline case gets to a
+ * team instead of waiting for a person.
  *
  * Rules are also the destination for Q5: when the same correction keeps
  * happening, the Corrections tab proposes one, and an admin accepting it is
  * what closes the loop the demo describes.
  */
-export type RuleMatch = { queue: string; reason: string; ruleId: string };
+export type RuleRouting = {
+  queue: string;
+  confidence: number | null;
+  intent: string | null;
+  reason: string;
+  /** "rule": a rule decided alone; otherwise the classifier's own mode. */
+  mode: "rule" | "ai" | "rules";
+  ruleId: string | null;
+};
 
-export async function matchRoutingRule(input: {
-  fromEmail: string;
-  subject: string;
-  body?: string | null;
-}): Promise<RuleMatch | null> {
+/** The sentence classify.ts adds when a case fell under the bar; a boost can make it untrue. */
+const THRESHOLD_NOTE = / Confidence \d+ is below the \d+% threshold for .+?, so this went to Needs review\.$/;
+
+/**
+ * Rules first, then the classifier only if they leave room for it. `classify`
+ * is a thunk so an "always" rule never pays for a model call.
+ */
+export async function routeWithRules(input: RuleInput, classify: () => Promise<ClassifyResult>): Promise<RuleRouting> {
   const rules = await prisma.routingRule.findMany({ where: { active: true } });
-  if (rules.length === 0) return null;
-
-  const address = input.fromEmail.trim().toLowerCase();
-  const domain = domainOf(address);
-  const text = `${input.subject}\n${input.body ?? ""}`.toLowerCase();
-
-  // Most specific first: a rule about one person beats one about their whole
-  // company, which beats a rule about a word that could appear anywhere.
-  const order = { sender: 0, domain: 1, keyword: 2 } as Record<string, number>;
-  for (const rule of [...rules].sort((a, b) => (order[a.kind] ?? 9) - (order[b.kind] ?? 9))) {
-    const v = rule.value.toLowerCase();
-    const hit =
-      rule.kind === "sender" ? address === v
-      : rule.kind === "domain" ? domain === v.replace(/^@/, "")
-      : rule.kind === "keyword" ? text.includes(v)
-      : false;
-    if (hit) {
-      return {
-        queue: rule.queue,
-        ruleId: rule.id,
-        reason: `Routing rule: ${rule.kind} "${rule.value}" always goes to ${rule.queue}.`,
-      };
-    }
+  const first = decide(rules, input, null);
+  if (first.via === "rule" && first.rule) {
+    const queue = isQueue(first.rule.queue) ? first.rule.queue : NEEDS_REVIEW;
+    return { queue, confidence: null, intent: null, reason: describeRule(first.rule), mode: "rule", ruleId: first.rule.id };
   }
-  return null;
+
+  const r = await classify();
+  const d = decide(rules, input, { predictedQueue: r.predictedQueue, confidence: r.confidence, bar: thresholdFor(r.predictedQueue) });
+  const mode = r.mode === "ai" ? "ai" : "rules";
+  if (!d.rule) return { queue: r.queue, confidence: r.confidence, intent: r.intent, reason: r.reason, mode, ruleId: null };
+
+  const ruleText = describeRule(d.rule);
+  if (d.via !== "boost" || d.confidence == null) {
+    // A boost rule matched but the scorer read the email differently: the rule steps aside and says so.
+    return {
+      queue: r.queue, confidence: r.confidence, intent: r.intent, mode, ruleId: d.rule.id,
+      reason: `${r.reason} ${ruleText} The scorer read it as ${r.predictedQueue} instead, so the rule did not apply.`,
+    };
+  }
+  const bar = thresholdFor(r.predictedQueue);
+  const lifted = d.queue !== NEEDS_REVIEW;
+  const base = lifted ? r.reason.replace(THRESHOLD_NOTE, "") : r.reason;
+  const note = lifted
+    ? `Scorer agreed, so confidence rose from ${r.confidence} to ${d.confidence}.`
+    : `Scorer agreed and confidence rose from ${r.confidence} to ${d.confidence}, still below the ${bar}% bar, so this stays in Needs review.`;
+  return { queue: d.queue ?? r.queue, confidence: d.confidence, intent: r.intent, mode, ruleId: d.rule.id, reason: `${base} ${ruleText} ${note}` };
+}
+
+/**
+ * Recent cases that reached a team, for checking a rule against history: how
+ * many past emails it would have matched, and where people actually put them.
+ */
+export const HISTORY_WINDOW = 1500;
+
+export function pastCases() {
+  return prisma.case.findMany({
+    where: { queue: { notIn: [UNROUTED, NEEDS_REVIEW] } },
+    orderBy: { receivedAt: "desc" },
+    take: HISTORY_WINDOW,
+    select: { fromEmail: true, subject: true, description: true, queue: true },
+  });
 }
 
 /**
